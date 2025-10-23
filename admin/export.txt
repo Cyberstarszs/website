@@ -1,0 +1,320 @@
+<?php
+session_start();
+if(!isset($_SESSION['user_id']) || $_SESSION['role'] != 'admin') {
+    header("Location: ../index.php");
+    exit();
+}
+
+require_once "../config/database.php";
+$database = new Database();
+$db = $database->getConnection();
+
+$type = isset($_GET['type']) ? $_GET['type'] : 'csv';
+$period = isset($_GET['period']) ? $_GET['period'] : 'today';
+
+// Fix date condition untuk semua periode
+$date_condition = "";
+switch($period) {
+    case 'today':
+        $date_condition = "DATE(t.created_at) = CURDATE()";
+        break;
+    case 'week':
+        $date_condition = "YEARWEEK(t.created_at, 1) = YEARWEEK(CURDATE(), 1)";
+        break;
+    case 'month':
+        $date_condition = "MONTH(t.created_at) = MONTH(CURDATE()) AND YEAR(t.created_at) = YEAR(CURDATE())";
+        break;
+    case 'year':
+        $date_condition = "YEAR(t.created_at) = YEAR(CURDATE())";
+        break;
+    default:
+        $date_condition = "DATE(t.created_at) = CURDATE()";
+}
+
+// Query untuk mendapatkan data transaksi
+$query = "SELECT t.*, u.username, u.email, p.name as product_name, p.category 
+          FROM transactions t 
+          JOIN users u ON t.user_id = u.id 
+          JOIN products p ON t.product_id = p.id 
+          WHERE $date_condition 
+          ORDER BY t.created_at DESC";
+$stmt = $db->prepare($query);
+$stmt->execute();
+$transactions = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Format nama file berdasarkan periode
+$period_names = [
+    'today' => 'Hari_Ini',
+    'week' => 'Minggu_Ini', 
+    'month' => 'Bulan_Ini',
+    'year' => 'Tahun_Ini'
+];
+$period_name = $period_names[$period] ?? 'Hari_Ini';
+
+if($type == 'csv') {
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename=transaksi_' . $period_name . '_' . date('Y-m-d') . '.csv');
+    
+    $output = fopen('php://output', 'w');
+    
+    // Add BOM for UTF-8
+    fputs($output, $bom = (chr(0xEF) . chr(0xBB) . chr(0xBF)));
+    
+    // Header CSV
+    fputcsv($output, [
+        'ID Transaksi',
+        'Tanggal', 
+        'Waktu',
+        'Username',
+        'Email',
+        'Nama Produk',
+        'Kategori',
+        'Jumlah (Rp)',
+        'Status',
+        'Metode Pembayaran'
+    ], ';');
+    
+    // Data rows
+    foreach($transactions as $transaction) {
+        fputcsv($output, [
+            $transaction['id'],
+            date('d/m/Y', strtotime($transaction['created_at'])),
+            date('H:i:s', strtotime($transaction['created_at'])),
+            $transaction['username'],
+            $transaction['email'],
+            $transaction['product_name'],
+            $transaction['category'],
+            number_format($transaction['amount'], 0, ',', '.'),
+            ucfirst($transaction['status']),
+            $transaction['payment_method'] ?: 'Saldo'
+        ], ';');
+    }
+    fclose($output);
+    exit();
+}
+
+if($type == 'excel') {
+    header('Content-Type: application/vnd.ms-excel; charset=utf-8');
+    header('Content-Disposition: attachment; filename=transaksi_' . $period_name . '_' . date('Y-m-d') . '.xls');
+    header('Pragma: no-cache');
+    header('Expires: 0');
+    
+    echo '<!DOCTYPE html>
+    <html>
+    <head>
+        <meta charset="UTF-8">
+        <title>Laporan Transaksi</title>
+        <style>
+            table { border-collapse: collapse; width: 100%; }
+            th { background-color: #6a0dad; color: white; font-weight: bold; padding: 8px; text-align: left; border: 1px solid #ddd; }
+            td { padding: 8px; border: 1px solid #ddd; }
+            tr:nth-child(even) { background-color: #f2f2f2; }
+            .number { text-align: right; }
+            .center { text-align: center; }
+        </style>
+    </head>
+    <body>
+        <h2>Laporan Transaksi - Jashub Premium Store</h2>
+        <p><strong>Periode:</strong> ' . ucfirst(str_replace('_', ' ', $period_name)) . ' (' . date('d/m/Y') . ')</p>
+        <p><strong>Total Data:</strong> ' . count($transactions) . ' transaksi</p>
+        
+        <table border="1">
+            <tr>
+                <th>No</th>
+                <th>ID Transaksi</th>
+                <th>Tanggal</th>
+                <th>Waktu</th>
+                <th>Username</th>
+                <th>Email</th>
+                <th>Produk</th>
+                <th>Kategori</th>
+                <th>Jumlah</th>
+                <th>Status</th>
+                <th>Metode Bayar</th>
+            </tr>';
+    
+    $no = 1;
+    $total_amount = 0;
+    
+    foreach($transactions as $transaction) {
+        $total_amount += $transaction['amount'];
+        echo '<tr>
+                <td class="center">' . $no++ . '</td>
+                <td class="center">' . $transaction['id'] . '</td>
+                <td>' . date('d/m/Y', strtotime($transaction['created_at'])) . '</td>
+                <td class="center">' . date('H:i', strtotime($transaction['created_at'])) . '</td>
+                <td>' . htmlspecialchars($transaction['username']) . '</td>
+                <td>' . htmlspecialchars($transaction['email']) . '</td>
+                <td>' . htmlspecialchars($transaction['product_name']) . '</td>
+                <td>' . htmlspecialchars($transaction['category']) . '</td>
+                <td class="number">Rp ' . number_format($transaction['amount'], 0, ',', '.') . '</td>
+                <td class="center">' . ucfirst($transaction['status']) . '</td>
+                <td class="center">' . ($transaction['payment_method'] ?: 'Saldo') . '</td>
+              </tr>';
+    }
+    
+    echo '<tr>
+            <td colspan="8" style="text-align: right; font-weight: bold;">Total Pendapatan:</td>
+            <td class="number" style="font-weight: bold;">Rp ' . number_format($total_amount, 0, ',', '.') . '</td>
+            <td colspan="2"></td>
+          </tr>
+        </table>
+        
+        <br>
+        <p><em>Generated on: ' . date('d/m/Y H:i:s') . '</em></p>
+    </body>
+    </html>';
+    exit();
+}
+
+if($type == 'pdf') {
+    // Cek apakah FPDF tersedia
+    $fpdf_path = '../libs/fpdf/fpdf.php';
+    if (!file_exists($fpdf_path)) {
+        // Jika FPDF tidak tersedia, berikan opsi download manual
+        header('Content-Type: text/html; charset=utf-8');
+        echo '
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <title>Error - FPDF Not Found</title>
+            <style>
+                body { font-family: Arial, sans-serif; margin: 40px; background: linear-gradient(135deg, #1a1a1a 0%, #2d2d2d 100%); color: #e0e0e0; }
+                .error-container { max-width: 600px; margin: 0 auto; background: #2d2d2d; padding: 30px; border-radius: 15px; border: 1px solid #6a0dad; box-shadow: 0 8px 25px rgba(106, 13, 173, 0.3); }
+                h1 { color: #e74c3c; margin-bottom: 20px; }
+                .btn { display: inline-block; padding: 12px 24px; margin: 10px 5px; background: linear-gradient(135deg, #6a0dad 0%, #8a2be2 100%); color: white; text-decoration: none; border-radius: 8px; font-weight: bold; transition: all 0.3s ease; }
+                .btn:hover { transform: translateY(-2px); box-shadow: 0 4px 15px rgba(106, 13, 173, 0.4); }
+                .btn-secondary { background: linear-gradient(135deg, #6c757d 0%, #495057 100%); }
+            </style>
+        </head>
+        <body>
+            <div class="error-container">
+                <h1><i class="fas fa-exclamation-triangle"></i> FPDF Library Tidak Ditemukan</h1>
+                <p>Library FPDF diperlukan untuk generate file PDF. Silakan download melalui opsi berikut:</p>
+                
+                <div style="margin: 20px 0;">
+                    <a href="export.php?type=csv&period=' . $period . '" class="btn">
+                        <i class="fas fa-file-csv"></i> Download CSV
+                    </a>
+                    <a href="export.php?type=excel&period=' . $period . '" class="btn">
+                        <i class="fas fa-file-excel"></i> Download Excel
+                    </a>
+                    <a href="reports.php" class="btn btn-secondary">
+                        <i class="fas fa-arrow-left"></i> Kembali ke Laporan
+                    </a>
+                </div>
+                
+                <p><strong>Alternatif:</strong> Install FPDF library di folder <code>../libs/fpdf/</code></p>
+            </div>
+        </body>
+        </html>';
+        exit();
+    }
+    
+    require_once $fpdf_path;
+    
+    class PDF extends FPDF {
+        private $period_name;
+        
+        function __construct($period_name) {
+            parent::__construct();
+            $this->period_name = $period_name;
+        }
+        
+        function Header() {
+            // Logo
+            $this->SetFont('Arial','B',16);
+            $this->Cell(0,10,'JASHUB PREMIUM STORE',0,1,'C');
+            $this->SetFont('Arial','B',14);
+            $this->Cell(0,10,'LAPORAN TRANSAKSI',0,1,'C');
+            $this->SetFont('Arial','',10);
+            $this->Cell(0,5,'Periode: ' . $this->period_name,0,1,'C');
+            $this->Cell(0,5,'Tanggal Cetak: ' . date('d/m/Y H:i:s'),0,1,'C');
+            $this->Ln(5);
+            
+            // Header table
+            $this->SetFont('Arial','B',9);
+            $this->SetFillColor(106, 13, 173); // Warna ungu
+            $this->SetTextColor(255);
+            $this->Cell(10,8,'No',1,0,'C',true);
+            $this->Cell(20,8,'ID',1,0,'C',true);
+            $this->Cell(25,8,'Tanggal',1,0,'C',true);
+            $this->Cell(25,8,'User',1,0,'C',true);
+            $this->Cell(50,8,'Produk',1,0,'C',true);
+            $this->Cell(25,8,'Kategori',1,0,'C',true);
+            $this->Cell(25,8,'Jumlah',1,0,'C',true);
+            $this->Cell(20,8,'Status',1,1,'C',true);
+            $this->SetTextColor(0);
+        }
+        
+        function Footer() {
+            $this->SetY(-15);
+            $this->SetFont('Arial','I',8);
+            $this->Cell(0,10,'Halaman '.$this->PageNo().'/{nb}',0,0,'C');
+        }
+    }
+    
+    $pdf_period_names = [
+        'today' => 'Hari Ini',
+        'week' => 'Minggu Ini',
+        'month' => 'Bulan Ini', 
+        'year' => 'Tahun Ini'
+    ];
+    
+    $pdf = new PDF($pdf_period_names[$period] ?? 'Hari Ini');
+    $pdf->AliasNbPages();
+    $pdf->AddPage();
+    $pdf->SetFont('Arial','',8);
+    
+    $no = 1;
+    $total_amount = 0;
+    $fill = false;
+    
+    foreach($transactions as $transaction) {
+        $total_amount += $transaction['amount'];
+        
+        // Alternating row background
+        if($fill) {
+            $pdf->SetFillColor(240, 240, 240);
+        } else {
+            $pdf->SetFillColor(255, 255, 255);
+        }
+        $fill = !$fill;
+        
+        $pdf->Cell(10,6,$no++,1,0,'C',true);
+        $pdf->Cell(20,6,$transaction['id'],1,0,'C',true);
+        $pdf->Cell(25,6,date('d/m/Y', strtotime($transaction['created_at'])),1,0,'C',true);
+        $pdf->Cell(25,6,substr($transaction['username'],0,10),1,0,'C',true);
+        $pdf->Cell(50,6,substr($transaction['product_name'],0,30),1,0,'L',true);
+        $pdf->Cell(25,6,substr($transaction['category'],0,12),1,0,'C',true);
+        $pdf->Cell(25,6,'Rp '.number_format($transaction['amount'],0,',','.'),1,0,'R',true);
+        
+        // Status color coding
+        $status = $transaction['status'];
+        if($status == 'success') {
+            $pdf->SetTextColor(39, 174, 96); // Hijau
+        } elseif($status == 'pending') {
+            $pdf->SetTextColor(243, 156, 18); // Orange
+        } else {
+            $pdf->SetTextColor(231, 76, 60); // Merah
+        }
+        
+        $pdf->Cell(20,6,ucfirst($status),1,1,'C',true);
+        $pdf->SetTextColor(0);
+    }
+    
+    // Total row
+    $pdf->SetFont('Arial','B',9);
+    $pdf->SetFillColor(200, 200, 200);
+    $pdf->Cell(155,6,'TOTAL PENDAPATAN:',1,0,'R',true);
+    $pdf->Cell(25,6,'Rp '.number_format($total_amount,0,',','.'),1,0,'R',true);
+    $pdf->Cell(20,6,'',1,1,'C',true);
+    
+    $pdf->Output('D', 'laporan_transaksi_' . $period_name . '_' . date('Y-m-d') . '.pdf');
+    exit();
+}
+
+// Fallback - jika type tidak valid
+header('Location: reports.php');
+exit();
+?>
